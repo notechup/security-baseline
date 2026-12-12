@@ -1,0 +1,52 @@
+# Dependabot template (docs/security.md sections 1 and 2). Copy to <site>/.github/dependabot.yml
+# and delete the ecosystems the site does not use. Daily; minor and patch updates grouped.
+# Security updates are separate PRs and ignore the grouping. The 3-day cooldown matches
+# pnpm's minimumReleaseAge and uv's exclude-newer, so Dependabot never proposes a version
+# that the install would refuse.
+version: 2
+updates:
+  - package-ecosystem: npm # pnpm-lock.yaml
+    directory: /
+    schedule:
+      interval: daily
+      time: "05:00"
+      timezone: Europe/Oslo
+    cooldown:
+      default-days: 3
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+    ignore:
+      # Type definitions follow the Node version the site runs on; move them only when
+      # the runtime moves.
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
+    labels: [dependencies]
+    open-pull-requests-limit: 10
+
+  - package-ecosystem: uv # only if the site has a uv.lock; set its folder
+    directory: /worker
+    schedule:
+      interval: daily
+      time: "05:00"
+      timezone: Europe/Oslo
+    cooldown:
+      default-days: 3
+    groups:
+      worker-minor-patch:
+        update-types: [minor, patch]
+    labels: [dependencies]
+
+  # Also keeps the pin to notechup/security-baseline up to date.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+      time: "05:00"
+      timezone: Europe/Oslo
+    cooldown:
+      default-days: 3
+    groups:
+      actions-minor-patch:
+        update-types: [minor, patch]
+    labels: [dependencies]

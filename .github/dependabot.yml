@@ -1,0 +1,16 @@
+# Keeps the actions this repo's shared workflow uses up to date. Sites then get the new
+# version through their own Dependabot (github-actions ecosystem) as a pin bump.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+      time: "05:00"
+      timezone: Europe/Oslo
+    cooldown:
+      default-days: 3
+    groups:
+      actions-minor-patch:
+        update-types: [minor, patch]
+    labels: [dependencies]

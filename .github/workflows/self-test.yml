@@ -1,0 +1,24 @@
+# Runs the shared workflow against a tiny fixture so changes here are tested before a
+# site picks them up. Issues are never opened from this repo.
+name: Self-test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  security:
+    uses: ./.github/workflows/security.yml
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+      issues: write
+    with:
+      lockfiles: |
+        test/fixture/requirements.txt
+      pnpm-audit: false
+      open-issue: false

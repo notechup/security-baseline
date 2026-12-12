@@ -1,0 +1,35 @@
+# Copy to <site>/.github/workflows/security.yml.
+# Calls the shared check in notechup/security-baseline. Replace <SHA> with the commit of
+# the release tag you want (Dependabot keeps it up to date afterwards).
+# Required checks for branch protection are named "security / <job>", for example
+# "security / OSV-Scanner".
+name: Security
+
+on:
+  schedule:
+    - cron: "30 4 * * *" # 05:30 Oslo in winter, 06:30 in summer
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security:
+    uses: notechup/security-baseline/.github/workflows/security.yml@<SHA> # v1
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+      issues: write
+    with:
+      lockfiles: |
+        pnpm-lock.yaml
+      pnpm-audit: true
+      # python-dir: worker          # set if the site has a uv.lock in a folder
+      # rls-check: true             # Supabase sites: needs pnpm db:migrate and pnpm db:check-rls

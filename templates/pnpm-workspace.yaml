@@ -1,0 +1,18 @@
+# Supply chain (docs/security.md section 2). pnpm 11+ reads these settings from this file.
+
+# Only install versions that have been public for at least 3 days (4320 minutes); most
+# poisoned releases are found and pulled within hours. Exceptions (urgent security fixes
+# only, approved by Kim) go in minimumReleaseAgeExclude as name@version.
+minimumReleaseAge: 4320
+minimumReleaseAgeStrict: true
+minimumReleaseAgeExclude: []
+
+# Install scripts are blocked unless a package is named here. strictDepBuilds makes
+# install fail on any new package with an unreviewed build script.
+strictDepBuilds: true
+# List only the packages this site really needs to build (true) or explicitly skip (false).
+allowBuilds:
+  esbuild: true
+
+# Transitive dependencies may not come from git or tarball URLs.
+blockExoticSubdeps: true

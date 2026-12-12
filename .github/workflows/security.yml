@@ -1,0 +1,245 @@
+# Shared security check for Kim's sites (reusable workflow).
+#
+# Each site calls this from its own .github/workflows/security.yml (copy
+# templates/caller-security.yml). It runs:
+#   - OSV-Scanner over the site's lockfiles (high or critical = fail, SARIF uploaded)
+#   - pnpm audit --prod (optional)
+#   - uv audit for a Python folder (optional, report only; OSV-Scanner is the gate)
+#   - a row-level security check on a throwaway Postgres built from the site's
+#     migrations (optional, for Supabase sites)
+#   - on a failed scheduled or main-branch run: opens or updates a GitHub issue
+#     labelled "security", which GitHub emails to everyone watching the repo.
+#
+# The caller grants the permissions; this workflow can only lower them.
+# Caller needs: contents: read, security-events: write, actions: read, issues: write.
+name: Shared security check
+
+on:
+  workflow_call:
+    inputs:
+      lockfiles:
+        description: Lockfiles for OSV-Scanner, one path per line (e.g. pnpm-lock.yaml)
+        type: string
+        default: pnpm-lock.yaml
+      node-version:
+        description: Node version for pnpm jobs
+        type: string
+        default: "22"
+      pnpm-audit:
+        description: Run pnpm audit --prod --audit-level high
+        type: boolean
+        default: true
+      python-dir:
+        description: Folder with a uv.lock to audit with uv; empty skips the job
+        type: string
+        default: ""
+      uv-version:
+        type: string
+        default: "0.13.13"
+      rls-check:
+        description: Build a throwaway Postgres from the migrations and check row-level security
+        type: boolean
+        default: false
+      rls-postgres-image:
+        type: string
+        default: pgvector/pgvector:pg17
+      rls-migrate-command:
+        type: string
+        default: pnpm db:migrate
+      rls-check-command:
+        type: string
+        default: pnpm db:check-rls
+      open-issue:
+        description: Open or update a "security" issue when a scheduled or main-branch run fails
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  osv-scanner:
+    name: OSV-Scanner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write # upload SARIF to code scanning
+      actions: read # needed by upload-sarif on private repositories
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build scan arguments
+        id: args
+        env:
+          LOCKFILES: ${{ inputs.lockfiles }}
+        run: |
+          {
+            echo "args<<__ARGS__"
+            printf '%s\n' "$LOCKFILES" | sed '/^[[:space:]]*$/d' | while IFS= read -r f; do
+              f="$(echo "$f" | xargs)"
+              test -f "$f" || { echo "::error::Lockfile not found: $f" >&2; exit 1; }
+              echo "--lockfile=$f"
+            done
+            echo "--format=json"
+            echo "--output=osv-results.json"
+            echo "__ARGS__"
+          } >> "$GITHUB_OUTPUT"
+      - name: Scan lockfiles
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        continue-on-error: true # exits non-zero on any finding; the severity gate below decides
+        with:
+          scan-args: ${{ steps.args.outputs.args }}
+      - name: Scan completed
+        run: test -s osv-results.json || (echo "::error::OSV-Scanner wrote no results; see the scan step" && exit 1)
+      - name: Convert to SARIF
+        uses: google/osv-scanner-action/osv-reporter-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --output=osv-results.sarif
+            --new=osv-results.json
+            --gh-annotations=false
+            --fail-on-vuln=false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: osv-scanner-results
+          path: osv-results.*
+          retention-days: 30
+      - name: Upload to GitHub code scanning
+        # Code scanning on a private repository needs GitHub Code Security; without it the
+        # upload fails softly and the artifact above is the record.
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: osv-results.sarif
+          category: osv-scanner
+      - name: Fail on high or critical (CVSS 7.0 or more)
+        run: |
+          jq -r '.results[]?.packages[]? | . as $p | .groups[]? |
+                 [($p.package.ecosystem), ($p.package.name + "@" + $p.package.version),
+                  (.max_severity // ""), (.ids | join(" "))] | @tsv' osv-results.json > osv-findings.tsv
+          {
+            echo "### OSV-Scanner"
+            if [ -s osv-findings.tsv ]; then
+              echo "| Ecosystem | Package | Max CVSS | Advisories |"
+              echo "|---|---|---|---|"
+              awk -F'\t' '{printf "| %s | %s | %s | %s |\n", $1, $2, ($3==""?"unscored":$3), $4}' osv-findings.tsv
+            else
+              echo "No known vulnerabilities."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          high=$(awk -F'\t' '$3 != "" && $3+0 >= 7.0' osv-findings.tsv | wc -l)
+          if [ "$high" -gt 0 ]; then
+            echo "::error::$high high or critical vulnerability group(s) found by OSV-Scanner"
+            exit 1
+          fi
+
+  pnpm-audit:
+    name: pnpm audit --prod
+    if: ${{ inputs.pnpm-audit }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Audit production dependencies (fails on high or critical)
+        run: pnpm audit --prod --audit-level high
+
+  uv-audit:
+    name: uv audit
+    if: ${{ inputs.python-dir != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.python-dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ inputs.uv-version }}
+          enable-cache: false
+      - name: Audit uv.lock against OSV (report only; OSV-Scanner is the gate)
+        run: |
+          set +e
+          uv audit --frozen 2>&1 | tee uv-audit.txt
+          status=${PIPESTATUS[0]}
+          { echo "### uv audit"; echo '```'; cat uv-audit.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ] && ! grep -qiE 'vulnerab' uv-audit.txt; then
+            echo "::error::uv audit failed to run"; exit 1
+          fi
+          exit 0
+
+  rls:
+    name: Row-level security on every public table
+    if: ${{ inputs.rls-check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: ${{ inputs.rls-postgres-image }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Add Supabase's API roles so migrations take their Supabase path
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "create role anon nologin; create role authenticated nologin;"
+      - name: Apply migrations
+        run: ${{ inputs.rls-migrate-command }}
+      - name: Every table has RLS on and at least one policy
+        run: ${{ inputs.rls-check-command }}
+
+  open-issue:
+    name: Open a security issue
+    needs: [osv-scanner, pnpm-audit, uv-audit, rls]
+    if: ${{ failure() && inputs.open-issue && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Create or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          gh label create security --color B60205 --description "Security finding" 2>/dev/null || true
+          title="Security check failed on main"
+          body="The ${EVENT} security run failed: ${RUN_URL}
+
+          Open the run summary for the findings. A fix PR is the next task, ahead of feature work."
+          existing=$(gh issue list --label security --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --label security --body "$body"
+          fi
