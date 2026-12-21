@@ -86,14 +86,14 @@ jobs:
             echo "__ARGS__"
           } >> "$GITHUB_OUTPUT"
       - name: Scan lockfiles
-        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
         continue-on-error: true # exits non-zero on any finding; the severity gate below decides
         with:
           scan-args: ${{ steps.args.outputs.args }}
       - name: Scan completed
         run: test -s osv-results.json || (echo "::error::OSV-Scanner wrote no results; see the scan step" && exit 1)
       - name: Convert to SARIF
-        uses: google/osv-scanner-action/osv-reporter-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        uses: google/osv-scanner-action/osv-reporter-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
         with:
           scan-args: |-
             --output=osv-results.sarif
@@ -110,7 +110,7 @@ jobs:
         # Code scanning on a private repository needs GitHub Code Security; without it the
         # upload fails softly and the artifact above is the record.
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: osv-results.sarif
           category: osv-scanner
